@@ -294,6 +294,10 @@ export class RemoteRuntimeCompatGate {
     )
   }
 
+  activeConnection(fallback: PairedRuntimeConnection): PairedRuntimeConnection {
+    return this.connectionAfterWake ?? fallback
+  }
+
   noteVerifiedStatus(status: RuntimeStatus): void {
     assertRuntimeCompatible(status)
     this.checked = true

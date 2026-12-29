@@ -85,7 +85,7 @@ export class RuntimeRpcRequestAdmission extends RuntimeRpcBinaryRouting {
     }
   }
 
-  /** Streaming Unix-socket dispatch for local sidecar proxies (e.g. orcad browser.screencast). */
+  /** Streaming Unix-socket dispatch for explicit local streams (terminal.subscribe and sidecar browser.screencast). */
   protected async handleStreamingMessage(
     rawMessage: string,
     reply: (response: string) => void,
@@ -109,8 +109,10 @@ export class RuntimeRpcRequestAdmission extends RuntimeRpcBinaryRouting {
       return
     }
     const { request, callerScope } = parsed
-    // Only browser.screencast streams over local Unix sockets; keep unary methods on handleMessage.
-    if (request.method !== 'browser.screencast') {
+    const isAllowedLocalStream =
+      request.method === 'terminal.subscribe' ||
+      (request.method === 'browser.screencast' && Boolean(context?.sendBinary))
+    if (!isAllowedLocalStream) {
       reply(JSON.stringify(await this.handleMessage(rawMessage, context)))
       return
     }
@@ -140,7 +142,7 @@ export class RuntimeRpcRequestAdmission extends RuntimeRpcBinaryRouting {
       } catch {}
       reply(JSON.stringify(this.buildError(id, 'internal_error', message)))
     }
-    if (context?.sendBinary) {
+    if (context?.streaming || context?.sendBinary) {
       return this.trackClientRequest(() => this.handleStreamingMessage(msg, reply, context)).catch(
         fail
       )

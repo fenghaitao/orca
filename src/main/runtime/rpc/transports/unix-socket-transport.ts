@@ -176,11 +176,8 @@ export class UnixSocketTransport implements RpcTransport {
     inflight: Set<() => void>,
     rearmIdleTimer: () => void
   ): void {
-    const streaming =
-      this.allowStreaming &&
-      rawMessage.includes('"browser.screencast"') &&
-      /"stream"\s*:\s*true/.test(rawMessage) &&
-      hasStreamOptIn(rawMessage)
+    const streamMode = resolveLocalStreamMode(rawMessage, this.allowStreaming)
+    const streaming = streamMode !== null
     let replied = false
     let keepaliveTimer: NodeJS.Timeout | null = null
     // Each dispatch owns abort/timer cleanup; socket close runs all without affecting already-completed siblings.
@@ -254,7 +251,8 @@ export class UnixSocketTransport implements RpcTransport {
       signal: abortController.signal,
       startKeepalive,
       connectionId,
-      ...(streaming ? { sendBinary } : {})
+      ...(streaming ? { streaming: true } : {}),
+      ...(streamMode === 'browser-screencast' ? { sendBinary } : {})
     })
     if (streaming) {
       Promise.resolve(result)
@@ -264,13 +262,37 @@ export class UnixSocketTransport implements RpcTransport {
   }
 }
 
-function hasStreamOptIn(rawMessage: string): boolean {
+type LocalStreamMode = 'browser-screencast' | 'terminal-subscribe'
+
+function resolveLocalStreamMode(
+  rawMessage: string,
+  allowBrowserScreencast: boolean
+): LocalStreamMode | null {
+  if (
+    !/"stream"\s*:\s*true/.test(rawMessage) ||
+    (!rawMessage.includes('"terminal.subscribe"') &&
+      !(allowBrowserScreencast && rawMessage.includes('"browser.screencast"')))
+  ) {
+    return null
+  }
   try {
     const parsed: unknown = JSON.parse(rawMessage)
-    return (
-      typeof parsed === 'object' && parsed !== null && 'stream' in parsed && parsed.stream === true
-    )
+    if (
+      typeof parsed !== 'object' ||
+      parsed === null ||
+      !('stream' in parsed) ||
+      parsed.stream !== true ||
+      !('method' in parsed)
+    ) {
+      return null
+    }
+    if (parsed.method === 'terminal.subscribe') {
+      return 'terminal-subscribe'
+    }
+    return allowBrowserScreencast && parsed.method === 'browser.screencast'
+      ? 'browser-screencast'
+      : null
   } catch {
-    return false
+    return null
   }
 }
