@@ -9,6 +9,8 @@ export type RpcMessageContext = {
   startKeepalive: () => void
   /** Stable id for this local socket connection, used to scope streaming subscriptions. */
   connectionId?: string
+  /** True when the local transport admitted an explicit `stream: true` request. */
+  streaming?: boolean
   /** Sends a binary frame over the local socket as an NDJSON base64 envelope. */
   sendBinary?: RpcBinarySender
 }

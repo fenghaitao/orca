@@ -27,6 +27,11 @@ import {
   BOTS_ITEM_WAITING_CAPABILITY
 } from '../../../shared/bot-runtime-capabilities'
 import { sendRemoteRuntimeRequestOnSocket } from '../../../shared/remote-runtime/requests/remote-runtime-request-socket'
+import { subscribeRemoteRuntimeTransport } from '../../../shared/remote-runtime/requests/remote-runtime-subscription-transport'
+import type {
+  RemoteRuntimeSubscriptionOptions,
+  RemoteRuntimeTransportSubscription
+} from '../../../shared/remote-runtime/requests/remote-runtime-subscription-contract'
 import type { RuntimeStatus } from '../../../shared/remote-runtime/session-graph/runtime-session-contracts'
 import { RuntimeClientError, RuntimeNeverConnectedError } from './types'
 import {
@@ -131,6 +136,42 @@ export async function sendWebSocketRequestWithStatusPreflight<TResult>(
       responseTimeoutMs
     ).catch(rejectFirstDial)
     return await readStagedReply(connection, response, timeoutMs, signal)
+  } catch (error) {
+    throw cliError(error)
+  }
+}
+
+export async function subscribeWebSocket<TResult>(
+  connection: PairedRuntimeConnection,
+  method: string,
+  params: unknown,
+  timeoutMs: number,
+  callbacks: {
+    onResponse: (response: RuntimeRpcResponse<TResult>) => void
+    onError: (error: Error) => void
+    onClose?: (closeCode?: number, closeReason?: string) => void
+  },
+  options?: Pick<RemoteRuntimeSubscriptionOptions, 'signal'>
+): Promise<RemoteRuntimeTransportSubscription> {
+  try {
+    return await subscribeRemoteRuntimeTransport<TResult>(
+      connection,
+      method,
+      params,
+      timeoutMs,
+      {
+        onResponse: callbacks.onResponse,
+        onError: (error) => {
+          const converted = cliError(error)
+          callbacks.onError(converted instanceof Error ? converted : new Error(String(converted)))
+        },
+        onClose: callbacks.onClose
+      },
+      {
+        clientCapabilities: clientCapabilitiesFor(method),
+        signal: options?.signal
+      }
+    )
   } catch (error) {
     throw cliError(error)
   }

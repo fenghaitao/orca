@@ -6,6 +6,7 @@ import { WORKTREE_SET_COMMAND_SPEC } from './worktree-set'
 import { SERVE_COMMAND_SPECS } from './serve'
 import { REPO_COMMAND_SPECS } from './repo'
 import { TERMINAL_SEND_COMMAND_SPEC } from './terminal-send'
+import { TERMINAL_ATTACH_COMMAND_SPEC } from './terminal-attach'
 import { TERMINAL_CLOSE_COMMAND_SPEC } from './terminal-close'
 import { TERMINAL_SET_PANE_TITLE_COMMAND_SPEC } from './terminal-set-pane-title'
 
@@ -189,6 +190,7 @@ export const CORE_COMMAND_SPECS: CommandSpec[] = [
     ]
   },
   TERMINAL_SEND_COMMAND_SPEC,
+  TERMINAL_ATTACH_COMMAND_SPEC,
   {
     path: ['terminal', 'wait'],
     summary: 'Wait for a terminal condition',

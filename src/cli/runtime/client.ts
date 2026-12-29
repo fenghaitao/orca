@@ -4,22 +4,26 @@ import type {
   CliStatusResult,
   RuntimeStatus
 } from '../../shared/remote-runtime/session-graph/runtime-session-contracts'
-import { runtimeHostConnectionState } from '../../shared/remote-runtime/host-status/runtime-host-connection-state'
 import {
   isDurableMutation,
   isOrchestrationMutation,
-  isTerminalPromptMutation,
-  orchestrationMigrationData
+  isTerminalPromptMutation
 } from '../../shared/orchestration/orchestration-rpc-contract'
 import type { PairedRuntimeConnection } from '../../shared/remote-runtime/pairing/paired-runtime-connection'
 import { getDefaultUserDataPath } from './profile/metadata'
+import type { RuntimeStreamCallbacks, RuntimeStreamHandle } from './connection/local-runtime-stream'
+import { openRuntimeClientStream } from './connection/runtime-client-stream'
 import { getCliStatus, getOfflineRuntimeAdmission } from './status/status'
 import type { OfflineRuntimeAdmission } from './status/status'
-import { projectRemoteAppStatus } from '../../shared/remote-runtime/session-graph/cli-app-status-projection'
+import {
+  offlineAdmissionFromCliStatus,
+  readRemoteCliStatus,
+  runOrchestrationContractProbe
+} from './status/remote-cli-status-projection'
 import { RuntimeRestartWait } from './connection/runtime-restart-wait'
 import { sendLocalRuntimeRequest } from './connection/local-runtime-send'
 import { attachMutationRecovery } from './connection/client-error-recovery'
-import { RuntimeClientError, RuntimeRpcFailureError } from './connection/types'
+import { RuntimeRpcFailureError } from './connection/types'
 import type { OrchestrationContractProbe, RuntimeCallOptions } from './connection/types'
 import type { RuntimeRpcSuccess } from '../../shared/remote-runtime/rpc/runtime-rpc-envelope'
 import {
@@ -32,7 +36,6 @@ import {
   createRuntimeSourceFence,
   type RuntimeSourceFence
 } from './connection/runtime-source-fence'
-import { ORCHESTRATION_CONTRACT_RUNTIME_CAPABILITY } from '../../shared/orchestration/orchestration-runtime-capabilities'
 import { buildRuntimeRequestEnvelope } from './connection/runtime-request-envelope'
 import type { RemoteRuntimeCompatGate } from './connection/remote-runtime-compat-gate'
 import { OrchestrationRequestEvidence } from '../orchestration/identity/orchestration-compatibility-envelope'
@@ -116,6 +119,10 @@ export class RuntimeClient {
 
   get isRemote(): boolean {
     return this.remoteSelected
+  }
+
+  get isRelayedWsl(): boolean {
+    return this.relayed !== null
   }
 
   async call<TResult>(
@@ -218,88 +225,63 @@ export class RuntimeClient {
     return response
   }
 
+  subscribe(
+    method: string,
+    params: unknown,
+    callbacks: RuntimeStreamCallbacks<unknown>,
+    options?: { timeoutMs?: number; signal?: AbortSignal }
+  ): Promise<RuntimeStreamHandle> {
+    const { remoteSelected, relayed, userDataPath, runtimeSourceFence } = this
+    return openRuntimeClientStream(
+      {
+        remoteSelected,
+        relayed,
+        userDataPath,
+        runtimeSourceFence,
+        resolveRemoteConnection: () => (this.remote ??= this.resolveRemote()),
+        getRemoteCompat: () => this.getRemoteCompat(),
+        method,
+        params,
+        timeoutMs: options?.timeoutMs ?? this.requestTimeoutMs,
+        signal: options?.signal
+      },
+      callbacks
+    )
+  }
+
   /** `probe`: `orca status`/`orca open` only read a relayed WSL host's status, never waking it;
    *  every other command's status read is a person's and wakes an idle host. */
   async getCliStatus(options?: { probe?: true }): Promise<RuntimeRpcSuccess<CliStatusResult>> {
-    if (this.remoteSelected) {
-      const response = await this.call<RuntimeStatus>(
-        'status.get',
-        undefined,
-        options?.probe ? { statusProbe: true } : undefined
-      )
-      ;(await this.getRemoteCompat()).noteVerifiedStatus(response.result)
-      const graphState = response.result.graphStatus
-      return {
-        id: response.id,
-        ok: true,
-        result: {
-          target: {
-            kind: 'environment',
-            environment: this.environmentSelector ?? 'pairing-code'
-          },
-          app: projectRemoteAppStatus(response.result),
-          runtime: {
-            state: graphState === 'ready' ? 'ready' : 'graph_not_ready',
-            reachable: true,
-            connectionState: runtimeHostConnectionState({
-              hasStatusEntry: true,
-              status: response.result
-            }),
-            runtimeId: response.result.runtimeId,
-            ...(response.result.appVersion ? { appVersion: response.result.appVersion } : {}),
-            ...(response.result.remoteUpdateSupport
-              ? { remoteUpdateSupport: response.result.remoteUpdateSupport }
-              : {}),
-            ...(response.result.capabilities ? { capabilities: response.result.capabilities } : {}),
-            ...(response.result.degradations ? { degradations: response.result.degradations } : {})
-          },
-          graph: {
-            state: graphState
-          }
-        },
-        _meta: response._meta
-      }
+    if (!this.remoteSelected) {
+      return getCliStatus(this.userDataPath)
     }
-    return getCliStatus(this.userDataPath)
+    const callOptions = options?.probe ? { statusProbe: true as const } : undefined
+    return readRemoteCliStatus(
+      () => this.call<RuntimeStatus>('status.get', undefined, callOptions),
+      () => this.getRemoteCompat(),
+      this.environmentSelector
+    )
   }
 
   async getOfflineRuntimeAdmission(): Promise<OfflineRuntimeAdmission> {
-    if (this.remoteSelected) {
-      const status = await this.getCliStatus()
-      return {
-        reachable: status.result.runtime.reachable,
-        legacyPidRunning: status.result.app.running,
-        pid: status.result.app.pid ?? null
-      }
-    }
-    return getOfflineRuntimeAdmission(this.userDataPath)
+    return this.remoteSelected
+      ? offlineAdmissionFromCliStatus(await this.getCliStatus())
+      : getOfflineRuntimeAdmission(this.userDataPath)
   }
 
   async ensureOrchestrationContractCompatible(ms = 15_000): Promise<OrchestrationContractProbe> {
     if (!this.orchestrationContractCheck) {
-      this.orchestrationContractCheck = this.checkOrchestrationContract(ms).catch((err) => {
-        // Failed probes must be retried after transient outages.
+      this.orchestrationContractCheck = runOrchestrationContractProbe(
+        () => this.call<RuntimeStatus>('status.get', undefined, { timeoutMs: ms }),
+        this.remoteSelected
+          ? async (status) => (await this.getRemoteCompat()).noteVerifiedStatus(status)
+          : undefined
+      ).catch((err) => {
         this.orchestrationContractCheck = null
         throw err
       })
     }
     return this.orchestrationContractCheck
-  }
-
-  private async checkOrchestrationContract(timeoutMs: number): Promise<OrchestrationContractProbe> {
-    const response = await this.call<RuntimeStatus>('status.get', undefined, { timeoutMs })
-    if (this.remoteSelected) {
-      ;(await this.getRemoteCompat()).noteVerifiedStatus(response.result)
-    }
-    const capabilities = response.result.capabilities ?? []
-    if (!capabilities.includes(ORCHESTRATION_CONTRACT_RUNTIME_CAPABILITY)) {
-      throw new RuntimeClientError(
-        'orchestration_migration_required',
-        'The connected Orca runtime does not support the current orchestration contract. No effects were applied.',
-        orchestrationMigrationData('runtime_capability_missing')
-      )
-    }
-    return { capabilities, runtimeId: response._meta?.runtimeId }
   }
 
   async openOrca(timeoutMs = 15_000): Promise<RuntimeRpcSuccess<CliStatusResult>> {
