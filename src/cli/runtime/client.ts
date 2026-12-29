@@ -255,7 +255,7 @@ export class RuntimeClient {
     if (!this.remoteSelected) {
       return getCliStatus(this.userDataPath)
     }
-    const callOptions = options?.probe ? { statusProbe: true } : undefined
+    const callOptions = options?.probe ? { statusProbe: true as const } : undefined
     return readRemoteCliStatus(
       () => this.call<RuntimeStatus>('status.get', undefined, callOptions),
       () => this.getRemoteCompat(),
